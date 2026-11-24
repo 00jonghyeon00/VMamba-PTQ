@@ -153,14 +153,23 @@ def evaluate(model, val_loader, sample_images, mode, log):
                 finished_at=datetime.now(ZoneInfo('Asia/Seoul')).isoformat())
 
 
+def log_accuracy(log, model_name, mode, metrics):
+    log.info('Model=%s | Quantization=%s | Evaluated Images=%d | Top-1=%.3f%% | Top-5=%.3f%%',
+             model_name, mode, metrics['num_images'], metrics['top1'], metrics['top5'])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--model', choices=['tiny', 'small', 'base'], default='tiny')
+    parser.add_argument('--config', type=Path, help='YAML path relative to VMAMBA_ROOT, or an absolute path')
+    parser.add_argument('--checkpoint', type=Path, help='Official checkpoint path relative to VMAMBA_CHECKPOINT_DIR, or an absolute path')
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--batch-size', type=int, default=128)
     parser.add_argument('--workers', type=int, default=8)
     parser.add_argument('--quantize-head', action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument('--gelu-lut', action='store_true')
+    evaluation = parser.add_mutually_exclusive_group()
+    evaluation.add_argument('--fp16-only', action='store_true', help='Run a fresh FP16 validation without calibration')
+    evaluation.add_argument('--gelu-lut', action='store_true')
     parser.add_argument('--gelu-knots', type=int, default=1024)
     args = parser.parse_args()
     if not torch.cuda.is_available():
@@ -170,6 +179,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     expanded = args.model != 'tiny'
     model_name, config_path, checkpoint_path, checkpoint_url = 'VMamba-T[s1l8]', CONFIG, CHECKPOINT, CHECKPOINT_URL
+    reference = 82.6
     if expanded:
         suffix, epoch, reference = ('S', 222, 83.6) if args.model == 'small' else ('B', 237, 83.9)
         filename = f'vssm_{args.model}_0229_ckpt_epoch_{epoch}.pth'
@@ -177,6 +187,11 @@ def main():
         config_path = f'classification/configs/vssm/vmambav2_{args.model}_224.yaml'
         checkpoint_path = filename
         checkpoint_url = f'https://github.com/MzeroMiko/VMamba/releases/download/%23v2cls/{filename}'
+    config_path = str(args.config) if args.config is not None else config_path
+    checkpoint_path = str(args.checkpoint) if args.checkpoint is not None else checkpoint_path
+    if args.fp16_only:
+        modes = []
+    elif expanded:
         modes = [mode for mode in ['w8a8', 'w8a8_gelu_lut'] if not (out/f'{args.model}_{mode}.json').exists()]
         if not modes:
             raise FileExistsError(f'{model_name} PTQ results are already saved')
@@ -187,8 +202,8 @@ def main():
             raise FileExistsError('Both GELU LUT evaluations are already saved')
     else:
         modes = ['w8a32', 'w8a8']
-    if not expanded and not args.gelu_lut and any((out/f'tiny_{mode}.json').exists() for mode in modes):
-        raise FileExistsError('Preserve completed results; use a separate experiment directory for a new protocol')
+        if any((out/f'tiny_{mode}.json').exists() for mode in modes):
+            raise FileExistsError('Use a separate results directory for a new PTQ run')
     log = logging.getLogger('ptq')
     log.setLevel(logging.INFO)
     formatter = logging.Formatter('%(asctime)s %(levelname)s %(message)s')
@@ -242,10 +257,16 @@ def main():
     model.load_state_dict(state, strict=True)
     del checkpoint, state, model_state
     model.cuda().eval()
-    train = ImageFolder(str(DATASET/'train'), transform=build_transform(False, config))
-    val, _ = build_dataset(False, config)
-    assert len(train) == 1281167 and len(val) == 50000 and train.class_to_idx == val.class_to_idx
+    val, classes = build_dataset(False, config)
+    assert len(val) == 50000 and classes == 1000
     val_manifest = sample_manifest(val)
+    val_loader = DataLoader(val, batch_size=args.batch_size, shuffle=False, num_workers=args.workers,
+                            pin_memory=True, drop_last=False)
+    if args.fp16_only:
+        sample_images = next(iter(val_loader))[0][:2].cuda()
+    else:
+        train = ImageFolder(str(DATASET/'train'), transform=build_transform(False, config))
+        assert len(train) == 1281167 and train.class_to_idx == val.class_to_idx
     sample_file = out / 'calibration_samples.txt'
     if args.gelu_lut and not expanded:
         if not (out / 'tiny_w8a8.json').is_file():
@@ -256,21 +277,19 @@ def main():
         assert args.batch_size == saved_metrics['batch_size']
         assert args.quantize_head == saved_metrics['quantization_config']['quantize_head']
         assert file_hash(sample_file) == saved_calibration['samples_sha256']
-    generator = torch.Generator().manual_seed(args.seed)
-    indices = torch.randperm(len(train), generator=generator)[:512].tolist()
-    paths = [str(Path(train.samples[i][0]).relative_to(DATASET)) for i in indices]
-    paths_text = '\n'.join(paths) + '\n'
-    if sample_file.exists():
-        assert sample_file.read_text() == paths_text, 'Calibration list differs from the selected seed'
-    else:
-        sample_file.write_text(paths_text)
-    selected = Subset(train, indices)
-    calibration_loader = DataLoader(selected, batch_size=args.batch_size, shuffle=False, num_workers=args.workers,
-                                  pin_memory=True, drop_last=False)
-    val_loader = DataLoader(val, batch_size=args.batch_size, shuffle=False, num_workers=args.workers,
-                         pin_memory=True, drop_last=False)
-    sample_images, _ = next(iter(calibration_loader))
-    sample_images = sample_images[:2].cuda()
+    if not args.fp16_only:
+        generator = torch.Generator().manual_seed(args.seed)
+        indices = torch.randperm(len(train), generator=generator)[:512].tolist()
+        paths = [str(Path(train.samples[i][0]).relative_to(DATASET)) for i in indices]
+        paths_text = '\n'.join(paths) + '\n'
+        if sample_file.exists():
+            assert sample_file.read_text() == paths_text, 'Calibration list differs from the selected seed'
+        else:
+            sample_file.write_text(paths_text)
+        selected = Subset(train, indices)
+        calibration_loader = DataLoader(selected, batch_size=args.batch_size, shuffle=False, num_workers=args.workers,
+                                        pin_memory=True, drop_last=False)
+        sample_images = next(iter(calibration_loader))[0][:2].cuda()
     with torch.inference_mode(), torch.autocast('cuda', dtype=torch.float16):
         original_output = model(sample_images)
     assert original_output.shape == (len(sample_images), 1000) and bool(torch.isfinite(original_output).all())
@@ -282,15 +301,14 @@ def main():
                                        gpu=torch.cuda.get_device_name(0), extension_sha256=extension_hash),
                       dataset=str(DATASET/'val'), manifest_sha256=val_manifest, preprocessing=str(val.transform), batch_size=args.batch_size,
                       workers=args.workers, world_size=1, drop_last=False, started_at=start_time)
-    if not expanded:
-        reference = 82.6
     baseline_path = out/f'{args.model}_fp16.json'
+    baseline = None
     if baseline_path.exists():
         baseline = json.loads(baseline_path.read_text())
         for key in ['config', 'checkpoint_sha256', 'batch_size', 'dataset', 'manifest_sha256']:
             assert baseline[key] == provenance[key], key
         assert baseline['num_images'] == 50000 and baseline['status'] == 'completed'
-    else:
+    if baseline is None or args.fp16_only:
         handler = logging.FileHandler(out/f'{args.model}_fp16.log', mode='a')
         handler.setFormatter(formatter)
         log.addHandler(handler)
@@ -299,14 +317,15 @@ def main():
         baseline['delta_official_top1_pp'] = round(baseline['top1'] - reference, 6)
         assert sample_manifest(val) == val_manifest
         write_json(baseline_path, baseline)
-        log.info('RESULT fp16 images=%d top1=%.4f top5=%.4f', baseline['num_images'],
-                 baseline['top1'], baseline['top5'])
+        log_accuracy(log, model_name, 'FP16', baseline)
         log.removeHandler(handler)
         handler.close()
     if expanded:
         assert abs(baseline['top1'] - reference) <= 0.10, (
             f'{model_name} FP16 {baseline["top1"]:.3f}% differs from official {reference:.1f}% by >0.10 pp'
         )
+    if args.fp16_only:
+        return
     if args.gelu_lut or expanded:
         log.info('GELU calibration and approximation audit on original AMP FP16 model, train=512')
         ranges, approximation = calibrate_gelu(model, calibration_loader, args.gelu_knots)
@@ -425,9 +444,8 @@ def main():
             if mode == 'gelu_lut':
                 metrics['precision'] = 'AMP FP16 with FP32 GELU LUT interpolation and original weights'
         write_json(out/f'{args.model}_{mode}.json', metrics)
-        log.info('RESULT %s images=%d top1=%.4f top5=%.4f correct1=%d correct5=%d elapsed_s=%.2f',
-                 mode, measured['num_images'], measured['top1'], measured['top5'],
-                 measured['correct_top1'], measured['correct_top5'], measured['elapsed_seconds'])
+        label = mode.upper().replace('_GELU_LUT', ' + GELU LUT').replace('_', ' ')
+        log_accuracy(log, model_name, label, measured)
 
 
 if __name__ == '__main__':

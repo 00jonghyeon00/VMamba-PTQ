@@ -258,6 +258,11 @@ def save_results(data):
         profile_unit='microseconds; kernel arrays are three trial means per invocation',
         checkpoint_sha256=CHECKPOINT_SHA256, calibration_sha256=file_hash(RESULTS / 'ptq/calibration_512.json'))
     write_json(OUT / 'quant_ops_benchmark.json', data)
+    compute = by_group['all']
+    print(f"Pure GEMM Compute | Model=VMamba-Tiny | GPU={data['gpu']} | Batch Size={data['batch']} | "
+          f"Paired Sites={compute['paired_compute_sites']} | Sum of per-site median GPU kernel times")
+    for mode, backend in zip(MODES, ('PyTorch FP16', 'TVM FP16', 'TVM INT8')):
+        print(f"Backend={backend} | Compute Time={compute[mode + '_paired_compute_ms']:.3f} ms")
 
 
 def main():

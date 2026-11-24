@@ -19,7 +19,7 @@ from torch.utils.data import DataLoader, Subset
 
 from vmamba_imports import CHECKPOINT_DIR, DATASET, RESULTS, VMAMBA_ROOT, build_model, csms6s
 from scripts.eval_ptq import (CONFIG, CHECKPOINT, CHECKPOINT_SHA256, _C, build_dataset,
-                              evaluate, file_hash, sample_manifest, write_json)
+                              evaluate, file_hash, log_accuracy, sample_manifest, write_json)
 from ptq.quantizer import activation_qdq, weight_qdq
 from .compile import load_runtime
 from .ops import configure
@@ -144,11 +144,21 @@ def accuracy(gemms):
     loader = DataLoader(val, batch_size=32, shuffle=False, num_workers=8, pin_memory=True)
     results['tvm_w8a8_full'] = evaluate(model, loader, inputs[0][0][:2], 'tvm_w8a8', logging.getLogger())
     write_json(OUT / 'optimized_tiny_metrics.json', results)
+    log_accuracy(logging.getLogger(), 'VMamba-Tiny', 'TVM W8A8 + GELU LUT', results['tvm_w8a8_full'])
 
 
 def describe(ms):
     return dict(median_ms=float(np.median(ms)), mean_ms=float(np.mean(ms)),
                 p95_ms=float(np.percentile(ms, 95)), images_per_second=32000 / float(np.mean(ms)))
+
+
+def log_benchmark(gpu, batch, mode, path, stats):
+    backend = {'torch_fp16': 'PyTorch FP16', 'torch_qdq': 'PyTorch W8A8 QDQ + GELU LUT',
+               'tvm_fp16': 'TVM Hybrid FP16 + GELU LUT', 'tvm_w8a8': 'TVM Hybrid INT8 + GELU LUT'}[mode]
+    logging.info('Model=VMamba-Tiny | Backend=%s (%s) | GPU=%s | Batch Size=%d | '
+                 'Median Latency=%.3f ms | Mean Latency=%.3f ms | P95 Latency=%.3f ms | Throughput=%.1f images/s',
+                 backend, path, gpu, batch, stats['median_ms'], stats['mean_ms'], stats['p95_ms'],
+                 stats['images_per_second'])
 
 
 def timing_breakdown(model, x):
@@ -237,6 +247,8 @@ def benchmark(gemms):
         m['median_speedup_vs_torch_fp16'] = results['modes']['torch_fp16']['median_ms'] / m['median_ms']
     results['hybrid_median_speedup'] = results['modes']['tvm_fp16']['median_ms'] / results['modes']['tvm_w8a8']['median_ms']
     write_json(OUT / 'optimized_tiny_benchmark.json', results)
+    for mode, stats in results['modes'].items():
+        log_benchmark(results['gpu'], results['batch'], mode, 'eager', stats)
 
 
 def graph_projection_errors(gemms, static, inputs):
@@ -321,6 +333,7 @@ def graph_accuracy(gemms):
         gc.collect()
 
     write_json(OUT / 'tiny_cuda_graph_metrics.json', result)
+    log_accuracy(logging.getLogger(), 'VMamba-Tiny', 'TVM W8A8 + GELU LUT CUDA Graph', result['full'])
 
 
 def graph_trial(run, static, inputs, include_copy, count, events=False):
@@ -402,7 +415,6 @@ def graph_benchmark(gemms):
                 kernels, profile = profile_kernels(lambda _: run[kind](), static)
                 summary[kind + '_profile'] = dict(kernels=kernels, **profile)
         results['modes'][mode] = summary
-        logging.info('GRAPH BENCH %s %s', mode, {k: v['median_ms'] for k, v in summary.items() if 'median_ms' in v})
         del graph, output, model, ops, eager, run
     for mode in results['modes'].values():
         for copy in ('no_copy', 'with_copy'):
@@ -413,6 +425,9 @@ def graph_benchmark(gemms):
             graph_time = mode['graph_' + copy]
             graph_time['speedup_vs_own_eager'] = mode['eager_' + copy]['median_ms'] / graph_time['median_ms']
     write_json(OUT / 'tiny_cuda_graph_benchmark.json', results)
+    for mode, summary in results['modes'].items():
+        log_benchmark(results['gpu'], static.shape[0], mode, 'CUDA Graph, input copy outside timer',
+                      summary['graph_no_copy'])
 
 
 if __name__ == '__main__':
