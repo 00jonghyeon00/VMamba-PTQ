@@ -1,7 +1,5 @@
 import ctypes
 import os
-import hashlib
-import logging
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,10 +20,6 @@ def compile_kernel(func):
     target = tvm.target.Target({'kind': 'cuda', 'arch': 'sm_120'})
     name = str(func.attrs['global_symbol'])
     ex = tvm.compile(tvm.IRModule({name: func}), target=target)
-    source = ex.mod.imports[0].inspect_source('cuda')
-    lines = [s.strip() for s in source.splitlines() if '__global__' in s or 'acc[' in s or 'nearbyint' in s]
-    logging.info('CUDA source %s sha256=%s\n%s', name, hashlib.sha256(source.encode()).hexdigest(),
-                 '\n'.join(lines[:5]))
     return ex[name]
 
 

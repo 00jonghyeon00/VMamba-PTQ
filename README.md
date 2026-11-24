@@ -19,6 +19,13 @@ export CC="$(command -v gcc-14)" CXX="$(command -v g++-14)"
 export LD_LIBRARY_PATH="$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
 
+On Ubuntu 26.04, CUDA 12.8 math declarations conflict with the host glibc 2.43 headers. Use a separate glibc 2.39 sysroot for NVCC's host compiler on this system.
+
+```bash
+conda create -p "$CONDA_PREFIX/opt/cuda-sysroot" --override-channels -c conda-forge sysroot_linux-64=2.39
+export NVCC_PREPEND_FLAGS="-Xcompiler=--sysroot=$CONDA_PREFIX/opt/cuda-sysroot/x86_64-conda-linux-gnu/sysroot"
+```
+
 Build Selective Scan from the pinned VMamba checkout below. The TVM workflow also requires a separate CUDA 12.8 build of the TVM CUDA runtime and cuBLAS integration. [PyTorch CUDA wheels](https://pytorch.org/get-started/previous-versions/#v271) · [Third-party notices](third_party/NOTICES.md)
 
 ## VMamba
@@ -55,7 +62,7 @@ export VMAMBA_CHECKPOINT_DIR="$PWD/checkpoints"
 export VMAMBA_RESULTS_DIR="$PWD/results"
 ```
 
-Adjust these paths to your local data, checkpoint, and results directories. PTQ uses a seeded list of 512 training images with the official validation transforms. Accuracy uses all 50,000 validation images.
+Adjust these paths to your local data, checkpoint, and results directories. PTQ uses a seeded list of 512 training images with the official validation transforms. Accuracy uses all 50,000 validation images. The commands below use batch 32 for both calibration and evaluation. The original research runs used 128. Changing the batch size can change AMP activations and the resulting calibration ranges.
 
 ## ImageNet Classification
 
@@ -122,7 +129,7 @@ cuda_target="$CUDA_HOME/targets/x86_64-linux"
 )
 export PYTHONPATH="$tvm_python${PYTHONPATH:+:$PYTHONPATH}"
 export TVM_CUDA_COMPILE_MODE=nvcc
-export NVCC_PREPEND_FLAGS="-ccbin $CXX"
+export NVCC_PREPEND_FLAGS="-ccbin $CXX${NVCC_PREPEND_FLAGS:+ $NVCC_PREPEND_FLAGS}"
 ```
 
 Run the end-to-end CUDA Graph benchmark and the operator benchmark from the repository root. Both use batch 32. Batch 1 currently fails a TVM stride check.

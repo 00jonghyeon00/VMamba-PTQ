@@ -161,8 +161,12 @@ def prepare_compute(op, x):
     def compute(_):
         matmul(*args)
         return args[2]
-    return compute, dict(input_dtype=str(args[0].dtype), weight_dtype=str(args[1].dtype),
-                         accumulator_dtype=str(args[2].dtype), packed_shape=list(args[0].shape))
+    # Channel-major SS2D calls cuBLAS with the weight on the left.
+    lhs, rhs = args[:2]
+    packed, weight = (rhs, lhs) if lhs.data_ptr() == op.weight.data_ptr() else (lhs, rhs)
+    assert weight.data_ptr() == op.weight.data_ptr()
+    return compute, dict(input_dtype=str(packed.dtype), weight_dtype=str(weight.dtype),
+                         accumulator_dtype=str(args[2].dtype), packed_shape=list(packed.shape))
 
 
 def tensor_info(x):

@@ -159,6 +159,8 @@ def apply_lut(module, x):
 def configure(model, mode, stats, gelu, gemms, inspect_op=None):
     if mode == 'torch_fp16':
         return {}
+    if mode not in ('torch_qdq', 'tvm_fp16', 'tvm_w8a8'):
+        raise ValueError(f'Unknown inference mode: {mode}')
     targets = prepare(model)
     assert targets.keys() == stats.keys()
     integer = mode in ('torch_qdq', 'tvm_w8a8')

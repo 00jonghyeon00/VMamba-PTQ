@@ -273,6 +273,8 @@ def main():
             raise FileNotFoundError('Run Tiny PTQ once without --gelu-lut to generate its frozen calibration.')
         saved_calibration = json.loads((out / 'calibration_512.json').read_text())
         saved_metrics = json.loads((out / 'tiny_w8a8.json').read_text())
+        if saved_calibration != saved_metrics['calibration']:
+            raise ValueError('Tiny calibration differs from the completed W8A8 run')
         assert args.seed == saved_calibration['seed']
         assert args.batch_size == saved_metrics['batch_size']
         assert args.quantize_head == saved_metrics['quantization_config']['quantize_head']
@@ -331,7 +333,7 @@ def main():
         ranges, approximation = calibrate_gelu(model, calibration_loader, args.gelu_knots)
         gelu = dict(knots=args.gelu_knots, range_policy='per module observed input min/max',
                     calibration_model='original weights and exact GELU, AMP FP16',
-                    samples_file='results/ptq/calibration_samples.txt', images=512,
+                    samples_file=sample_file.name, images=512,
                     samples_sha256=file_hash(sample_file), preprocessing=str(train.transform),
                     interpolation='FP32 linear, clip to endpoints, cast to input dtype',
                     error_reference='original nn.GELU output on the same calibration input',
@@ -364,7 +366,9 @@ def main():
         replace_gelu(model, ranges, args.gelu_knots)
         ranges_file = out/'gelu_lut_ranges.json'
         if ranges_file.exists():
-            assert json.loads(ranges_file.read_text()) == gelu, 'Existing LUT calibration differs'
+            existing = json.loads(ranges_file.read_text())
+            existing['samples_file'] = Path(existing['samples_file']).name
+            assert existing == gelu, 'Existing LUT calibration differs'
         else:
             write_json(ranges_file, gelu)
     else:
@@ -386,10 +390,20 @@ def main():
             assert observer.observe_calls == len(calibration_loader)
         stats = {name:t['observer'].statistics() for name, t in targets.items()}
         calibration = dict(images=512, seed=args.seed, selection=selection,
-                         samples_file='results/ptq/calibration_samples.txt', samples_sha256=hashlib.sha256(paths_text.encode()).hexdigest(),
+                         samples_file=sample_file.name, samples_sha256=file_hash(sample_file),
                          preprocessing=str(train.transform), observer_model='original FP32 weights, AMP FP16 forward; FP32 statistics',
                          zero_included_in_range=True, statistics=stats)
         path = out/f'{args.model}_calibration_512.json' if expanded else out/'calibration_512.json'
+        if expanded and len(modes) == 1:
+            completed = 'w8a8' if modes[0] == 'w8a8_gelu_lut' else 'w8a8_gelu_lut'
+            prior = json.loads((out/f'{args.model}_{completed}.json').read_text())
+            if (prior['calibration']['statistics'] != stats
+                    or prior['calibration']['samples_sha256'] != calibration['samples_sha256']):
+                raise ValueError('Calibration differs from the completed PTQ run. Use a fresh results directory.')
+            if completed == 'w8a8_gelu_lut':
+                prior_lut = prior['gelu_lut']
+                if prior_lut['layers'] != ranges or prior_lut['knots'] != args.gelu_knots:
+                    raise ValueError('GELU calibration differs from the completed LUT run.')
         write_json(path, calibration)
         if expanded:
             write_json(out/f'{args.model}_gelu_lut_ranges.json', gelu)

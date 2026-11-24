@@ -1,6 +1,5 @@
 import argparse
 import cProfile
-from pathlib import Path
 import gc
 import json
 import logging
@@ -36,7 +35,7 @@ def config():
     return cfg
 
 
-def make_model(mode, gemms, inspect_op=None, configure_fn=configure):
+def make_model(mode, gemms, inspect_op=None):
     model = build_model(config())
     model.load_state_dict(torch.load(CHECKPOINT_DIR / CHECKPOINT, map_location='cpu', weights_only=True)['model'], strict=True)
     model.cuda().eval()
@@ -44,7 +43,7 @@ def make_model(mode, gemms, inspect_op=None, configure_fn=configure):
     if mode != 'torch_fp16':
         stats = json.loads((RESULTS / 'ptq/calibration_512.json').read_text())['statistics']
         gelu = json.loads((RESULTS / 'ptq/gelu_lut_ranges.json').read_text())
-    ops = configure_fn(model, mode, stats, gelu, gemms, inspect_op)
+    ops = configure(model, mode, stats, gelu, gemms, inspect_op)
     return model, ops
 
 
