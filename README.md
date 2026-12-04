@@ -1,10 +1,12 @@
 # VMamba-PTQ
 
-**Post-Training Quantization for Efficient Lightweight VMamba Inference**
+**VMamba의 효율적 경량화 추론을 위한 사후 양자화**
 
-Jonghyeon Lim, Changhoon Yim
+임종현, 임창훈 (건국대학교)
 
-2026 IEIE Summer Conference
+2026년 대한전자공학회 하계학술대회
+
+[Paper (PDF)](https://drive.google.com/file/d/1kGRpqt65f5PzSb2Hxvq0o0fUXgkqrnvF/view?usp=sharing)
 
 
 ## Installation
