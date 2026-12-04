@@ -63,7 +63,6 @@ def pack_kernel(kernel, stride, pad, src, integer, flat=False, strides=None, sha
                             values[j] = T.if_then_else(
                                 base < kernel * kernel * c and 0 <= ih and ih < h and 0 <= iw and iw < w,
                                 X[n, ih, iw, base % c + j], T.Cast(src, 0))
-                    # Vectorize only the memory traffic; encode rounds each FP32 division separately.
                     for j in T.unroll(lanes):
                         if integer:
                             packed[j] = encode(T.float32(values[j]), sx, zero)

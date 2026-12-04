@@ -27,7 +27,6 @@ def activation_qparams(x_min, x_max):
     check_finite(low)
     check_finite(high)
     torch._assert_async(low <= high, 'Minimum exceeds maximum')
-    # Include zero: positive-only and negative-only tensors remain representable.
     low = torch.minimum(low, torch.zeros_like(low))
     high = torch.maximum(high, torch.zeros_like(high))
     scale = ((high - low) / 255).clamp_min(1e-8)
@@ -38,7 +37,6 @@ def activation_qparams(x_min, x_max):
 
 def quantize_activation(x, scale, zero_point):
     check_finite(x)
-    # Round before adding the integer zero point; all arithmetic is FP32.
     return ((x.float() / scale).round() + zero_point).clamp(0, 255).to(torch.uint8)
 
 

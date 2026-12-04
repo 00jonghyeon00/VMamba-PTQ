@@ -5,7 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .observer import MinMaxObserver
-from .quantizer import quantize_weight
+from .quantizer import weight_qdq
 from .gelu_lut import GELULUT
 
 
@@ -19,7 +19,6 @@ def replace_gelu(model, ranges, knots):
 
 
 def projection_core(op, x, x_observer, dt_observer):
-    # Adapted from VMamba forward_corev2 (MIT). Observe only the two projection inputs.
     from vmamba_imports import cross_scan_fn, cross_merge_fn, selective_scan_fn
 
     batch, dim, height, width = x.shape
@@ -30,7 +29,6 @@ def projection_core(op, x, x_observer, dt_observer):
     dts, Bs, Cs = torch.split(x_dbl.view(batch, groups, -1, length), [rank, state, state], dim=2)
     dt_input = dt_observer(dts.contiguous().view(batch, -1, length))
     dts = F.conv1d(dt_input, op.dt_projs_weight.view(groups * dim, -1, 1), groups=groups)
-    # The scan's direct xs branch remains original; only the projection input is quantized.
     xs = xs.view(batch, -1, length)
     dts = dts.contiguous().view(batch, -1, length)
     As = -op.A_logs.float().exp()
@@ -55,10 +53,9 @@ def prepare(model, quantize_head=True):
                 continue
             observer = MinMaxObserver()
             kind = 'Linear2d' if isinstance(module, Linear2d) else type(module).__name__
-            operation = 'F.conv2d' if kind in ['Linear2d', 'Conv2d'] else 'F.linear'
-            targets[name] = dict(parameter=module.weight, parameter_name=name + '.weight',
+            targets[name] = dict(parameter=module.weight,
                                  reduce_dims=tuple(range(1, module.weight.ndim)),
-                                 kind=kind, operation=operation, observer=observer, weight_quantized=False)
+                                 kind=kind, observer=observer, weight_quantized=False)
             def input_hook(mod, inputs, observer=observer):
                 return (observer(inputs[0]), *inputs[1:])
             targets[name]['hook'] = module.register_forward_pre_hook(input_hook)
@@ -74,8 +71,8 @@ def prepare(model, quantize_head=True):
                 observer = MinMaxObserver()
                 observers.append(observer)
                 key = name + '.' + attr
-                targets[key] = dict(parameter=getattr(module, attr), parameter_name=key,
-                                    reduce_dims=(2,), kind='SS2D projection', operation='F.conv1d(groups=4)',
+                targets[key] = dict(parameter=getattr(module, attr),
+                                    reduce_dims=(2,), kind='SS2D projection',
                                     observer=observer, weight_quantized=False)
             module.forward_core = partial(projection_core, module, x_observer=observers[0], dt_observer=observers[1])
     if len({id(t['parameter']) for t in targets.values()}) != len(targets):
@@ -103,41 +100,5 @@ def quantize_weights(targets):
         raise RuntimeError('Weights have already been quantized')
     for target in targets.values():
         weight = target['parameter']
-        qweight, scale = quantize_weight(weight, target['reduce_dims'])
-        target['scale_shape'] = list(scale.shape)
-        target['integer_range'] = [int(qweight.min()), int(qweight.max())]
-        weight.copy_((qweight.float() * scale).to(weight.dtype))
+        weight.copy_(weight_qdq(weight, target['reduce_dims']))
         target['weight_quantized'] = True
-
-
-def coverage(model, targets):
-    total = sum(p.numel() for p in model.parameters())
-    count = sum(t['parameter'].numel() for t in targets.values() if t['weight_quantized'])
-    targeted = {t['parameter_name'] for t in targets.values()}
-    excluded = []
-    for name, parameter in model.named_parameters():
-        if name in targeted:
-            continue
-        reason = ('unquantized bias' if 'bias' in name else
-                  'Selective Scan parameter' if name.endswith(('A_logs', 'Ds')) else
-                  'classifier excluded by explicit policy' if name == 'classifier.head.weight' else
-                  'normalization parameter')
-        excluded.append(dict(parameter_name=name, shape=list(parameter.shape), reason=reason))
-    operations = []
-    for name, target in targets.items():
-        obs = target['observer']
-        operations.append(dict(name=name, weight_parameter=target['parameter_name'],
-                               weight_shape=list(target['parameter'].shape),
-                               scale_shape=target.get('scale_shape'), reduce_dims=target['reduce_dims'],
-                               kind=target['kind'], operation=target['operation'],
-                               activation_shape=obs.input_shape, activation_dtype=obs.input_dtype,
-                               weight_quantized=target['weight_quantized'],
-                               activation_quantized=obs.mode == 'quantize',
-                               observer_calls=obs.observe_calls, activation_qdq_calls=obs.quantize_calls))
-    return dict(total_model_parameters=total, quantized_weight_parameters=count,
-                quantized_parameter_ratio=count/total,
-                quantized_linear_conv_count=sum(t['weight_quantized'] and t['kind'] != 'SS2D projection' for t in targets.values()),
-                quantized_special_projection_count=sum(t['weight_quantized'] and t['kind'] == 'SS2D projection' for t in targets.values()),
-                activation_observer_count=len(targets), operations=operations, excluded_parameters=excluded,
-                excluded_operations=['Selective Scan CUDA kernel', 'LayerNorm', 'SiLU', 'GELU',
-                                     'residual additions', 'cross scan/merge', 'pooling'])

@@ -4,7 +4,7 @@ import torch
 from torch.nn import functional as F
 
 from vmamba_imports import LayerNorm2d, cross_merge_fn, cross_scan_fn, selective_scan_fn
-from ptq.convert import prepare, quantize_weights, replace_gelu, set_mode
+from ptq.convert import prepare, replace_gelu
 from ptq.quantizer import quantize_weight
 from .compile import (depthwise_kernel, output_kernel, pack_kernel, lut_kernel,
                       scan_output_kernel, scan_pack_kernel, transpose_kernel)
@@ -159,26 +159,16 @@ def apply_lut(module, x):
 def configure(model, mode, stats, gelu, gemms, inspect_op=None):
     if mode == 'torch_fp16':
         return {}
-    if mode not in ('torch_qdq', 'tvm_fp16', 'tvm_w8a8'):
+    if mode not in ('tvm_fp16', 'tvm_w8a8'):
         raise ValueError(f'Unknown inference mode: {mode}')
     targets = prepare(model)
     assert targets.keys() == stats.keys()
-    integer = mode in ('torch_qdq', 'tvm_w8a8')
+    integer = mode == 'tvm_w8a8'
     replace_gelu(model, gelu['layers'], gelu['knots'])
-    if mode.startswith('tvm_'):
-        assert gelu['knots'] == 1024
-        for name in gelu['layers']:
-            lut = model.get_submodule(name)
-            lut.forward = partial(apply_lut, lut)
-    if mode == 'torch_qdq':
-        for name, target in targets.items():
-            obs = target['observer']
-            obs.scale = torch.tensor(stats[name]['scale'], device='cuda')
-            obs.zero_point = torch.tensor(stats[name]['zero_point'], device='cuda', dtype=torch.float32)
-            obs.frozen = True
-        quantize_weights(targets)
-        set_mode(targets, 'quantize')
-        return targets
+    assert gelu['knots'] == 1024
+    for name in gelu['layers']:
+        lut = model.get_submodule(name)
+        lut.forward = partial(apply_lut, lut)
     ops = {}
     for name, target in targets.items():
         if target['kind'] == 'SS2D projection':

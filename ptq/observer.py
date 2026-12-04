@@ -9,7 +9,7 @@ class MinMaxObserver:
         self.scale = self.zero_point = None
         self.mode = 'off'
         self.frozen = False
-        self.observe_calls = self.quantize_calls = 0
+        self.observe_calls = 0
         self.input_shape = self.input_dtype = None
 
     def update(self, x):
@@ -36,7 +36,6 @@ class MinMaxObserver:
         elif self.mode == 'quantize':
             if not self.frozen:
                 raise RuntimeError('Calibration must be frozen before quantization')
-            self.quantize_calls += 1
             return activation_qdq(x, self.scale, self.zero_point)
         elif self.mode != 'off':
             raise ValueError(self.mode)
