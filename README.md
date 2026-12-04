@@ -6,7 +6,6 @@ Jonghyeon Lim, Changhoon Yim
 
 2026 IEIE Summer Conference
 
-[Conference Program](https://conf.theieie.org/2026s/download/session_program_20260602.pdf#page=19)
 
 ## Installation
 
